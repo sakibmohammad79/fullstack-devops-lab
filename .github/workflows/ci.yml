@@ -73,6 +73,8 @@ jobs:
 
   aws-oidc-test:
     name: AWS OIDC Authentication Test
+    # The IAM role only trusts the main branch, so skip this on pull requests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     needs:
       - backend-ci
