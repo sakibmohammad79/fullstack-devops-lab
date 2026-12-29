@@ -1,4 +1,4 @@
-name: Full Stack CI Pipeline
+name: Full Stack CI/CD Pipeline
 
 on:
   push:
@@ -71,14 +71,22 @@ jobs:
           NEXT_PUBLIC_API_URL: http://localhost:4000
           NEXT_TELEMETRY_DISABLED: 1
 
-  aws-oidc-test:
-    name: AWS OIDC Authentication Test
+  build-and-push:
+    name: Build and Push ${{ matrix.image }}
     # The IAM role only trusts the main branch, so skip this on pull requests
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     needs:
       - backend-ci
       - frontend-ci
+
+    strategy:
+      matrix:
+        include:
+          - image: task-backend
+            context: task-backend
+          - image: task-frontend
+            context: frontend
 
     steps:
       - name: Checkout repository
@@ -91,6 +99,90 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-skip-session-tagging: true
 
-      - name: Verify AWS Identity
+      - name: Build and push image
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          IMAGE_NAME: ${{ matrix.image }}
+          CONTEXT: ${{ matrix.context }}
         run: |
-          aws sts get-caller-identity
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          IMAGE="$REGISTRY/$IMAGE_NAME:$GITHUB_SHA"
+
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+
+          # NEXT_PUBLIC_API_URL stays empty so the browser calls /api on the
+          # same address, which nginx sends to the backend
+          docker build -t "$IMAGE" "$CONTEXT"
+          docker push "$IMAGE"
+
+  deploy:
+    name: Deploy to EC2
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    timeout-minutes: 20
+
+    # One deploy at a time, and never stop one halfway
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+
+    env:
+      INSTANCE_ID: i-053c8373417efc066
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-skip-session-tagging: true
+
+      - name: Deploy through AWS SSM
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          SCRIPT=$(base64 -w0 deploy/deploy.sh)
+
+          jq -n --arg script "$SCRIPT" --arg args "$GITHUB_SHA $REGISTRY $AWS_REGION" '{
+            commands: [
+              "f=$(mktemp)",
+              "echo \($script) | base64 -d > $f",
+              "rc=0; bash $f \($args) || rc=$?",
+              "rm -f $f",
+              "exit $rc"
+            ],
+            executionTimeout: ["900"]
+          }' > params.json
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "Deploy $GITHUB_SHA" \
+            --parameters file://params.json \
+            --query Command.CommandId --output text)
+          echo "SSM command: $COMMAND_ID"
+
+          STATUS=Pending
+          for _ in $(seq 1 190); do
+            sleep 5
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in
+              Pending|InProgress|Delayed) ;;
+              *) break ;;
+            esac
+          done
+
+          aws ssm get-command-invocation \
+            --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent, StandardErrorContent]' --output text
+          echo "Deploy status: $STATUS"
+          [ "$STATUS" = "Success" ]
