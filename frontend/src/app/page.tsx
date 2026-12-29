@@ -86,7 +86,8 @@ export default function Home() {
         <h1 className="mb-2 text-3xl font-bold text-slate-900">Task Manager</h1>
 
         <p className="mb-8 text-slate-600">
-          Manage your tasks with Next.js, Express and PostgreSQL.
+          Manage your tasks with ease. Create, update, and delete tasks as
+          needed.
         </p>
 
         <form
