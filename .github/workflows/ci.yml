@@ -1,0 +1,32 @@
+name: Full Stack CI
+
+on:
+  push:
+    branches:
+      - main
+
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  project-check:
+    name: Project Structure Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify project files
+        run: |
+          echo "Checking project structure..."
+
+          test -f compose.yaml
+          test -f task-backend/Dockerfile
+          test -f frontend/Dockerfile
+
+          echo "All required files found!"
+
+      - name: Show Docker version
+        run: docker --version
