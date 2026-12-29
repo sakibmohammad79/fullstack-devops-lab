@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
@@ -21,11 +20,10 @@ jobs:
       - name: Verify project files
         run: |
           echo "Checking project structure..."
-
+          ls -la
           test -f compose.yaml
           test -f task-backend/Dockerfile
           test -f frontend/Dockerfile
-
           echo "All required files found!"
 
       - name: Show Docker version
