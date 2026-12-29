@@ -35,6 +35,8 @@ jobs:
         run: npm ci
 
       - name: Generate Prisma Client
+        env:
+          DATABASE_URL: postgresql://appuser:appsecret@localhost:5432/taskdb?schema=public
         run: npx prisma generate
 
       - name: Build backend
